@@ -1,19 +1,6 @@
-# ASR5K Workspace Governance
+# Agent Guidelines
 
-This public repository follows the ASR5K workspace governance model.
-
-Canonical governance source:
-
-- https://github.com/linwuyen/ASR5K_AGENT
-
-Access note:
-
-- The canonical governance repository is private/internal.
-- This public repository intentionally does not include the private `.agent` submodule.
-- External users can clone, build, and inspect this repository without access to `ASR5K_AGENT`.
-- No production firmware, build script, or hardware evidence depends on the private governance repository.
-
-AI agent constraints:
+Guidance for AI coding agents working in this repository.
 
 - Default mode is read-only.
 - Do not modify firmware source files unless explicitly authorized by the user.
