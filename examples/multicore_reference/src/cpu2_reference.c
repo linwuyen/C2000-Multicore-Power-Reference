@@ -24,6 +24,17 @@ static MulticoreConsumeResult reject(
     return result;
 }
 
+/*
+ * Serial-number comparison: the uint32_t sequence wraps from its maximum to 0,
+ * so "newer" means ahead by 1 .. 0x7FFFFFFF modulo 2^32.
+ */
+static bool isNewerSequence(uint32_t sequence, uint32_t last_sequence)
+{
+    uint32_t ahead = (uint32_t)(sequence - last_sequence);
+
+    return (ahead != 0UL) && (ahead < 0x80000000UL);
+}
+
 MulticoreConsumeResult MulticoreCpu2_consumeFrame(
     MulticoreCpu2State *state,
     const MulticoreFrame *frame)
@@ -40,7 +51,7 @@ MulticoreConsumeResult MulticoreCpu2_consumeFrame(
     {
         return reject(state, MULTICORE_REJECT_BAD_CHECKSUM);
     }
-    if (state->has_sequence && (frame->sequence <= state->last_sequence))
+    if (state->has_sequence && !isNewerSequence(frame->sequence, state->last_sequence))
     {
         return reject(state, MULTICORE_REJECT_STALE_SEQUENCE);
     }

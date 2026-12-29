@@ -18,6 +18,7 @@ CPU2 applied-state owner
 - one consumer owns the applied reference;
 - frame corruption is detected before application;
 - repeated or out-of-order frames are rejected;
+- sequence wrap from `0xFFFFFFFF` to `0` is accepted as the next frame;
 - unsupported commands fail to safe zero;
 - an explicit safe-zero command cannot carry a nonzero reference;
 - host tests are deterministic and independent of TI libraries.
@@ -28,6 +29,12 @@ Run:
 cd examples/multicore_reference
 make test
 ```
+
+## Sequence rule
+
+A frame is newer when its sequence is ahead of the last accepted one by 1 to `0x7FFFFFFF`, modulo 2^32. Anything else is stale and forces safe zero.
+
+The consumer cannot tell a restarted producer from a replay. If CPU1 restarts its sequence, the target adapter must detect that reset and call `MulticoreCpu2_init()`, which returns to safe zero, before accepting new frames. Until then, new frames can be rejected as stale.
 
 ## Mapping to F2838x
 

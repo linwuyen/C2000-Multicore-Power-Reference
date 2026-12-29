@@ -108,12 +108,94 @@ static void testBadCommandFailsSafe(void)
     assert(cpu2.safe_zero_active);
 }
 
+static MulticoreConsumeResult sendReference(
+    MulticoreCpu1State *cpu1,
+    MulticoreCpu2State *cpu2)
+{
+    MulticoreFrame frame = MulticoreCpu1_buildFrame(
+        cpu1,
+        MULTICORE_COMMAND_SET_REFERENCE,
+        1000,
+        0U);
+    return MulticoreCpu2_consumeFrame(cpu2, &frame);
+}
+
+static void testSequenceWrapIsAccepted(void)
+{
+    MulticoreCpu1State cpu1;
+    MulticoreCpu2State cpu2;
+    MulticoreFrame beforeWrap;
+    MulticoreFrame afterWrap;
+
+    MulticoreCpu1_init(&cpu1, UINT32_MAX);
+    MulticoreCpu2_init(&cpu2);
+    beforeWrap = MulticoreCpu1_buildFrame(
+        &cpu1, MULTICORE_COMMAND_SET_REFERENCE, 1000, 0U);
+    afterWrap = MulticoreCpu1_buildFrame(
+        &cpu1, MULTICORE_COMMAND_SET_REFERENCE, 2000, 0U);
+    assert(beforeWrap.sequence == UINT32_MAX);
+    assert(afterWrap.sequence == 0U);
+
+    assert(MulticoreCpu2_consumeFrame(&cpu2, &beforeWrap) == MULTICORE_ACCEPTED);
+    assert(MulticoreCpu2_consumeFrame(&cpu2, &afterWrap) == MULTICORE_ACCEPTED);
+    assert(!cpu2.safe_zero_active);
+    assert(cpu2.applied_reference_q15 == 2000);
+
+    /* Replays across the wrap are still stale and still force safe zero. */
+    assert(
+        MulticoreCpu2_consumeFrame(&cpu2, &beforeWrap) ==
+        MULTICORE_REJECT_STALE_SEQUENCE);
+    assert(cpu2.safe_zero_active);
+    assert(cpu2.applied_reference_q15 == MULTICORE_SAFE_ZERO_Q15);
+    assert(
+        MulticoreCpu2_consumeFrame(&cpu2, &afterWrap) ==
+        MULTICORE_REJECT_STALE_SEQUENCE);
+
+    /* A rejected frame does not block the next fresh one. */
+    assert(sendReference(&cpu1, &cpu2) == MULTICORE_ACCEPTED);
+}
+
+static void testSequenceHalfRangeBoundary(void)
+{
+    MulticoreCpu1State cpu1;
+    MulticoreCpu2State cpu2;
+
+    MulticoreCpu1_init(&cpu1, 10U);
+    MulticoreCpu2_init(&cpu2);
+    assert(sendReference(&cpu1, &cpu2) == MULTICORE_ACCEPTED);
+    MulticoreCpu1_init(&cpu1, 10U + 0x80000000UL);
+    assert(sendReference(&cpu1, &cpu2) == MULTICORE_REJECT_STALE_SEQUENCE);
+    MulticoreCpu1_init(&cpu1, 10U + 0x7FFFFFFFUL);
+    assert(sendReference(&cpu1, &cpu2) == MULTICORE_ACCEPTED);
+}
+
+static void testProducerRestartNeedsConsumerInit(void)
+{
+    MulticoreCpu1State cpu1;
+    MulticoreCpu2State cpu2;
+
+    MulticoreCpu1_init(&cpu1, 1000U);
+    MulticoreCpu2_init(&cpu2);
+    assert(sendReference(&cpu1, &cpu2) == MULTICORE_ACCEPTED);
+
+    MulticoreCpu1_init(&cpu1, 0U);
+    assert(sendReference(&cpu1, &cpu2) == MULTICORE_REJECT_STALE_SEQUENCE);
+    assert(cpu2.safe_zero_active);
+
+    MulticoreCpu2_init(&cpu2);
+    assert(cpu2.safe_zero_active);
+    assert(sendReference(&cpu1, &cpu2) == MULTICORE_ACCEPTED);
+}
+
 int main(void)
 {
     testValidReferenceAndSafeZero();
     testCorruptionFailsSafe();
     testStaleSequenceFailsSafe();
     testBadCommandFailsSafe();
+    testSequenceWrapIsAccepted();
+    testSequenceHalfRangeBoundary();
+    testProducerRestartNeedsConsumerInit();
     puts("PASS: public multicore reference");
     return 0;
 }
