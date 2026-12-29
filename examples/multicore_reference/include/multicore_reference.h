@@ -48,6 +48,8 @@ typedef struct
     int16_t applied_reference_q15;
     uint32_t accepted_count;
     uint32_t rejected_count;
+    uint32_t timeout_count;
+    uint32_t ticks_since_accepted;
     bool safe_zero_active;
     bool has_sequence;
 } MulticoreCpu2State;
@@ -67,6 +69,14 @@ void MulticoreCpu2_init(MulticoreCpu2State *state);
 MulticoreConsumeResult MulticoreCpu2_consumeFrame(
     MulticoreCpu2State *state,
     const MulticoreFrame *frame);
+
+/*
+ * Call at a fixed period from the CPU2 time base, whether or not a frame came.
+ * Forces safe zero on the timeout_ticks-th call since the last accepted frame.
+ * timeout_ticks == 0 is treated as already expired. Returns true only on the
+ * call that forces safe zero.
+ */
+bool MulticoreCpu2_tick(MulticoreCpu2State *state, uint32_t timeout_ticks);
 
 #ifdef __cplusplus
 }

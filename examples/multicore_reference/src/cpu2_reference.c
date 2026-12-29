@@ -64,6 +64,7 @@ MulticoreConsumeResult MulticoreCpu2_consumeFrame(
     state->last_sequence = frame->sequence;
     state->has_sequence = true;
     state->accepted_count++;
+    state->ticks_since_accepted = 0UL;
 
     if (frame->command == (uint16_t)MULTICORE_COMMAND_SAFE_ZERO)
     {
@@ -77,4 +78,23 @@ MulticoreConsumeResult MulticoreCpu2_consumeFrame(
     }
 
     return MULTICORE_ACCEPTED;
+}
+
+bool MulticoreCpu2_tick(MulticoreCpu2State *state, uint32_t timeout_ticks)
+{
+    if ((state == NULL) || state->safe_zero_active)
+    {
+        return false;
+    }
+
+    state->ticks_since_accepted++;
+    if (state->ticks_since_accepted < timeout_ticks)
+    {
+        return false;
+    }
+
+    state->timeout_count++;
+    state->safe_zero_active = true;
+    state->applied_reference_q15 = MULTICORE_SAFE_ZERO_Q15;
+    return true;
 }

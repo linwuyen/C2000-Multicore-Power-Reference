@@ -20,6 +20,7 @@ CPU2 applied-state owner
 - repeated or out-of-order frames are rejected;
 - sequence wrap from `0xFFFFFFFF` to `0` is accepted as the next frame;
 - unsupported commands fail to safe zero;
+- missing commands time out to safe zero;
 - an explicit safe-zero command cannot carry a nonzero reference;
 - host tests are deterministic and independent of TI libraries.
 
@@ -36,6 +37,12 @@ A frame is newer when its sequence is ahead of the last accepted one by 1 to `0x
 
 The consumer cannot tell a restarted producer from a replay. If CPU1 restarts its sequence, the target adapter must detect that reset and call `MulticoreCpu2_init()`, which returns to safe zero, before accepting new frames. Until then, new frames can be rejected as stale.
 
+## Timeout rule
+
+CPU2 calls `MulticoreCpu2_tick()` at a fixed period from its own time base. If no frame is accepted for `timeout_ticks` calls, the output goes to safe zero and `timeout_count` increases. The next fresh frame is applied again; a product that needs a latched fault must add that in its own adapter.
+
+The caller must not run `MulticoreCpu2_tick()` and `MulticoreCpu2_consumeFrame()` concurrently on the same state. The tick period and the limit depend on the target and are not chosen here.
+
 ## Mapping to F2838x
 
 A target integration can transport the same semantic frame through IPC flags, Message RAM, FSI, SPI, or another reviewed channel. The target adapter must separately define and validate:
@@ -43,7 +50,7 @@ A target integration can transport the same semantic frame through IPC flags, Me
 - ABI width, alignment, endianness, and atomic publication;
 - producer/consumer ownership;
 - memory barriers and notification ordering;
-- timeout and missing-pulse behavior;
+- timeout value, tick source, and missing-pulse behavior;
 - boot synchronization and stale Message RAM contents;
 - reset behavior of either CPU;
 - safe output state when validation fails;
