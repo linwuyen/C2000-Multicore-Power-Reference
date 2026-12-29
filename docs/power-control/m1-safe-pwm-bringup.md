@@ -292,6 +292,8 @@ Do not infer build PASS from project metadata or source review.
 
 ## Bench sequence
 
+中文的逐步操作和填寫表：[m1-bench-steps.md](m1-bench-steps.md)。
+
 ### P0 — power-off inspection
 
 ```text
