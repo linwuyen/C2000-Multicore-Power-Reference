@@ -19,7 +19,11 @@ typedef enum
 typedef enum
 {
     POWER_FAULT_NONE = 0,
-    POWER_FAULT_DUTY_OUT_OF_RANGE
+    POWER_FAULT_DUTY_OUT_OF_RANGE,
+    POWER_FAULT_TRIP_NOT_CONFIRMED,  /* OST was forced but never read back set */
+    POWER_FAULT_ARM_FAILED,          /* OST could not be released as requested */
+    POWER_FAULT_HARDWARE_TRIP,       /* clock fail or CPU halt while RUNNING */
+    POWER_FAULT_TRIP_LOST            /* OST found clear while not RUNNING */
 } PowerBringupFault;
 
 typedef struct
@@ -39,6 +43,7 @@ typedef struct
     volatile uint16_t cmpa;
     volatile uint16_t deadbandCount;
     volatile uint16_t tripStatus;
+    volatile uint16_t tripSource;     /* EPWM_TZ_OST_FLAG_OSTx, kept with the fault */
     volatile uint16_t bufferEnableLevel;
 } PowerBringupDiag;
 
@@ -53,7 +58,9 @@ void PowerBringup_InitEarlySafeState(void);
 
 /*
  * Configure EPWM1A/B while the external buffer is disabled and OST is latched.
- * Returns with the state in READY; it does not energize J5.
+ * Returns in READY, or in FAULT if OST could not be confirmed; in that case the
+ * EPWM pins are not muxed. It does not energize J5. Also starts the watchdog,
+ * so PowerBringup_Service() must run at least every 50 ms afterwards.
  */
 void PowerBringup_InitPwm(void);
 
@@ -61,6 +68,9 @@ void PowerBringup_InitPwm(void);
  * Foreground-only command service. Commands are intentionally simple volatile
  * variables so the first bench can drive them from the debugger without
  * granting SCI/host code direct PWM authority.
+ *
+ * Write the commands while the CPU is running. Halting the CPU in RUNNING trips
+ * the outputs and latches POWER_FAULT_HARDWARE_TRIP.
  */
 void PowerBringup_Service(void);
 

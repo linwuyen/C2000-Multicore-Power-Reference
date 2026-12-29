@@ -16,6 +16,22 @@
 #define POWER_PWM_TBPRD                   ((uint16_t)(DEVICE_SYSCLK_FREQ / (2UL * POWER_PWM_FREQUENCY_HZ)))
 #define POWER_PWM_DEADBAND_COUNT          ((uint16_t)(DEVICE_SYSCLK_FREQ / 2000000UL))
 
+/* TZ5 = clock fail, TZ6 = CPU halted by the debugger. Both latch OST. */
+#define POWER_PWM_TRIP_SIGNALS            (EPWM_TZ_SIGNAL_OSHT5 | EPWM_TZ_SIGNAL_OSHT6)
+#define POWER_PWM_TRIP_SOURCE_FLAGS       (EPWM_TZ_OST_FLAG_OST5 | EPWM_TZ_OST_FLAG_OST6)
+
+/* Bounded polls. One iteration takes at least one SYSCLK cycle. */
+#define POWER_TRIP_POLL_LIMIT             100U
+#define POWER_RELEASE_POLL_LIMIT          (4UL * (uint32_t)POWER_PWM_TBPRD)
+
+/*
+ * OST is released only while counting up below this value. That is half of the
+ * smallest CMPA, so the first EPWMA pulse is always complete.
+ */
+#define POWER_PWM_RELEASE_WINDOW \
+    ((uint16_t)(((uint32_t)POWER_PWM_TBPRD * \
+                 (1000UL - POWER_PWM_MAX_DUTY_PERMILLE)) / 2000UL))
+
 volatile PowerBringupCommand g_sPowerBringupCommand =
 {
     0U,
@@ -32,6 +48,7 @@ volatile PowerBringupDiag g_sPowerBringupDiag =
     POWER_PWM_TBPRD,
     0U,
     POWER_PWM_DEADBAND_COUNT,
+    0U,
     0U,
     POWER_PWM_BUFFER_DISABLE_LEVEL
 };
@@ -73,6 +90,53 @@ static bool PowerBringup_ApplyDuty(uint16_t dutyPermille)
     return true;
 }
 
+static bool PowerBringup_IsTripped(void)
+{
+    return (EPWM_getTripZoneFlagStatus(POWER_PWM_BASE) & EPWM_TZ_FLAG_OST) != 0U;
+}
+
+/* The OST flag can lag the write that changes it by a few clocks. */
+static bool PowerBringup_WaitTripped(bool expected)
+{
+    uint16_t i;
+
+    for(i = 0U; i < POWER_TRIP_POLL_LIMIT; i++)
+    {
+        if(PowerBringup_IsTripped() == expected)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Release OST at a known point of the PWM period. No interrupt is enabled in
+ * this slice; one longer than the window could delay the clear past it.
+ */
+static bool PowerBringup_ReleaseTrip(void)
+{
+    uint32_t i;
+
+    for(i = 0UL; i < POWER_RELEASE_POLL_LIMIT; i++)
+    {
+        if((EPWM_getTimeBaseCounterDirection(POWER_PWM_BASE) ==
+            EPWM_TIME_BASE_STATUS_COUNT_UP) &&
+           (EPWM_getTimeBaseCounterValue(POWER_PWM_BASE) < POWER_PWM_RELEASE_WINDOW))
+        {
+            EPWM_clearTripZoneFlag(POWER_PWM_BASE, EPWM_TZ_FLAG_OST);
+            return PowerBringup_WaitTripped(false);
+        }
+    }
+    return false;
+}
+
+static void PowerBringup_RefreshDiag(void)
+{
+    g_sPowerBringupDiag.tripStatus = EPWM_getTripZoneFlagStatus(POWER_PWM_BASE);
+    g_sPowerBringupDiag.bufferEnableLevel = GPIO_readPin(POWER_PWM_BUFFER_GPIO);
+}
+
 static void PowerBringup_BufferDisable(void)
 {
     GPIO_writePin(POWER_PWM_BUFFER_GPIO, POWER_PWM_BUFFER_DISABLE_LEVEL);
@@ -109,6 +173,9 @@ void PowerBringup_InitPwm(void)
 {
     /* Stop all ePWM time-base clocks while EPWM1 is being configured. */
     SysCtl_disablePeripheral(SYSCTL_PERIPH_CLK_TBCLKSYNC);
+
+    /* Reset default is /2, which would halve the PWM frequency. */
+    SysCtl_setEPWMClockDivider(SYSCTL_EPWMCLK_DIV_1);
 
     EPWM_setClockPrescaler(POWER_PWM_BASE,
                            EPWM_CLOCK_DIVIDER_1,
@@ -155,6 +222,12 @@ void PowerBringup_InitPwm(void)
                            EPWM_TZ_ACTION_EVENT_TZB,
                            EPWM_TZ_ACTION_LOW);
 
+    /*
+     * By default a debugger halt freezes the counter and holds the outputs at
+     * their last level. Trip on it instead, and on loss of the clock.
+     */
+    EPWM_enableTripZoneSignals(POWER_PWM_BASE, POWER_PWM_TRIP_SIGNALS);
+
     if(!PowerBringup_ApplyDuty(POWER_PWM_INITIAL_DUTY_PERMILLE))
     {
         /* Preserve the FAULT state if configuration constants are invalid. */
@@ -163,7 +236,13 @@ void PowerBringup_InitPwm(void)
     }
 
     EPWM_forceTripZoneEvent(POWER_PWM_BASE, EPWM_TZ_FORCE_EVENT_OST);
-    g_sPowerBringupDiag.tripStatus = EPWM_getTripZoneFlagStatus(POWER_PWM_BASE);
+    if(!PowerBringup_WaitTripped(true))
+    {
+        /* Leave GPIO0/GPIO1 unmuxed: without OST they must not reach EPWM1. */
+        PowerBringup_ForceSafe(POWER_FAULT_TRIP_NOT_CONFIRMED);
+        SysCtl_enablePeripheral(SYSCTL_PERIPH_CLK_TBCLKSYNC);
+        return;
+    }
 
     /*
      * The previous workspace assigned GPIO1 to CPU2. Reclaim both EPWM pins
@@ -180,7 +259,15 @@ void PowerBringup_InitPwm(void)
     SysCtl_enablePeripheral(SYSCTL_PERIPH_CLK_TBCLKSYNC);
 
     PowerBringup_BufferDisable();
+    PowerBringup_RefreshDiag();
     g_sPowerBringupDiag.state = POWER_STATE_READY;
+
+    /* 10 MHz / 512 / 4 / 256 counts = about 52 ms, then CPU1 is reset. */
+    SysCtl_setWatchdogMode(SYSCTL_WD_MODE_RESET);
+    SysCtl_setWatchdogPredivider(SYSCTL_WD_PREDIV_512);
+    SysCtl_setWatchdogPrescaler(SYSCTL_WD_PRESCALE_4);
+    SysCtl_serviceWatchdog();
+    SysCtl_enableWatchdog();
 }
 
 void PowerBringup_ForceSafe(PowerBringupFault fault)
@@ -188,23 +275,32 @@ void PowerBringup_ForceSafe(PowerBringupFault fault)
     EPWM_forceTripZoneEvent(POWER_PWM_BASE, EPWM_TZ_FORCE_EVENT_OST);
     PowerBringup_BufferDisable();
 
-    g_sPowerBringupDiag.tripStatus = EPWM_getTripZoneFlagStatus(POWER_PWM_BASE);
+    if(!PowerBringup_WaitTripped(true) && (fault == POWER_FAULT_NONE))
+    {
+        fault = POWER_FAULT_TRIP_NOT_CONFIRMED;
+    }
+    PowerBringup_RefreshDiag();
+
+    if(g_sPowerBringupDiag.state == POWER_STATE_FAULT)
+    {
+        /* Keep the first fault. */
+        return;
+    }
 
     if(fault != POWER_FAULT_NONE)
     {
         g_sPowerBringupDiag.fault = fault;
         g_sPowerBringupDiag.state = POWER_STATE_FAULT;
     }
-    else if(g_sPowerBringupDiag.state != POWER_STATE_FAULT)
+    else
     {
-        /* STOP is safe but is not fault-clear authority. */
         g_sPowerBringupDiag.state = POWER_STATE_READY;
     }
 }
 
 void PowerBringup_Service(void)
 {
-    uint16_t tripStatus;
+    SysCtl_serviceWatchdog();
 
     /*
      * FAULT is latched in this first slice. Recovery is intentionally omitted;
@@ -214,8 +310,20 @@ void PowerBringup_Service(void)
     {
         g_sPowerBringupCommand.armRequest = 0U;
         g_sPowerBringupCommand.stopRequest = 0U;
+        EPWM_forceTripZoneEvent(POWER_PWM_BASE, EPWM_TZ_FORCE_EVENT_OST);
         PowerBringup_BufferDisable();
-        g_sPowerBringupDiag.tripStatus = EPWM_getTripZoneFlagStatus(POWER_PWM_BASE);
+        PowerBringup_RefreshDiag();
+        return;
+    }
+
+    /* OST must be clear in RUNNING and set in every other state. */
+    if(PowerBringup_IsTripped() != (g_sPowerBringupDiag.state != POWER_STATE_RUNNING))
+    {
+        g_sPowerBringupCommand.armRequest = 0U;
+        g_sPowerBringupDiag.tripSource =
+            EPWM_getOneShotTripZoneFlagStatus(POWER_PWM_BASE);
+        PowerBringup_ForceSafe((g_sPowerBringupDiag.state == POWER_STATE_RUNNING) ?
+                               POWER_FAULT_HARDWARE_TRIP : POWER_FAULT_TRIP_LOST);
         return;
     }
 
@@ -243,23 +351,21 @@ void PowerBringup_Service(void)
         g_sPowerBringupCommand.armRequest = 0U;
 
         /*
-         * Clear the internal trip while the board buffer is still disabled.
-         * The buffer is released only after the OST status reads back clear.
+         * Enable the buffer first: OST still holds both outputs low, so J5 is
+         * driven low. OST is then released at a fixed point of the period.
          */
-        EPWM_clearTripZoneFlag(POWER_PWM_BASE, EPWM_TZ_FLAG_OST);
-        tripStatus = EPWM_getTripZoneFlagStatus(POWER_PWM_BASE);
-        g_sPowerBringupDiag.tripStatus = tripStatus;
+        EPWM_clearOneShotTripZoneFlag(POWER_PWM_BASE, POWER_PWM_TRIP_SOURCE_FLAGS);
+        PowerBringup_BufferEnable();
 
-        if((tripStatus & EPWM_TZ_FLAG_OST) == 0U)
+        if(PowerBringup_ReleaseTrip())
         {
-            PowerBringup_BufferEnable();
             g_sPowerBringupDiag.state = POWER_STATE_RUNNING;
         }
         else
         {
-            PowerBringup_BufferDisable();
+            PowerBringup_ForceSafe(POWER_FAULT_ARM_FAILED);
         }
     }
 
-    g_sPowerBringupDiag.tripStatus = EPWM_getTripZoneFlagStatus(POWER_PWM_BASE);
+    PowerBringup_RefreshDiag();
 }

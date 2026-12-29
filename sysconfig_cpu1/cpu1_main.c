@@ -8,11 +8,21 @@
 
 uint16_t CPU1HB;
 
+/*
+ * A blocking echo of a full line takes about 6 ms at 115200 baud. Service the
+ * PWM commands before every byte so STOP does not wait for the whole line.
+ */
+static void SCI_WriteByteServiced(uint16_t data)
+{
+    PowerBringup_Service();
+    SCI_WriteByte(data);
+}
+
 static void SCI_WriteString(const char *text)
 {
     while(*text != '\0')
     {
-        SCI_WriteByte((uint16_t)*text);
+        SCI_WriteByteServiced((uint16_t)*text);
         text++;
     }
 }
@@ -47,6 +57,12 @@ void main(void)
      */
     PowerBringup_InitPwm();
 
+    /*
+     * Allow debugger access while the CPU runs, so commands can be written
+     * without a halt. Interrupts stay disabled in this slice.
+     */
+    ERTM;
+
     for(;;)
     {
         CPU1HB++;
@@ -75,7 +91,7 @@ void main(void)
 
                 for(i = 0U; i < lineLength; i++)
                 {
-                    SCI_WriteByte(lineBuffer[i]);
+                    SCI_WriteByteServiced(lineBuffer[i]);
                 }
 
                 SCI_WriteString("\r\n");
@@ -94,7 +110,7 @@ void main(void)
             {
                 lineBuffer[lineLength] = data;
                 lineLength++;
-                SCI_WriteByte(data);
+                SCI_WriteByteServiced(data);
             }
             else
             {

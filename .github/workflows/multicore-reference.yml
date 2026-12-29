@@ -15,3 +15,6 @@ jobs:
       - name: Build and run CPU1 to CPU2 reference
         working-directory: examples/multicore_reference
         run: make test
+      - name: Build and run power bring-up host test
+        working-directory: tests/power_bringup
+        run: make test
